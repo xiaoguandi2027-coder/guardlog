@@ -64,7 +64,7 @@ img.p{max-width:170px;border-radius:10px;display:block}
 <script>
 {
 const ST=['待接單','處理中','待驗收','已結案'],ROLES=['待核准','保全','物業經理','管委會','停用'],HOWS=['正常或異常','完成','須拍照'],OPTS=['異常類別','一般類別','地點'];
-const NODE={開哨:['開哨檢核','07:00，上班後先完成',9],早巡:['早巡','早上',12],早晨:['早晨確認','07:30–09:00',10],晚巡:['晚巡','下班前',19],閉哨:['閉哨檢核','18:30–19:00',19]},NK=Object.keys(NODE);
+const NODE={開哨:['開哨檢核','07:00，上班後',9],早巡:['早巡','早上',12],早晨:['早晨確認','07:30–09:00',10],晚巡:['晚巡','下班前',19],閉哨:['閉哨檢核','18:30–19:00',19]},NK=Object.keys(NODE);
 const FREQ=['每天',...'一二三四五六日'].map((x,i)=>i?'每週'+x:x).concat(Array.from({length:28},(_,i)=>`每月${i+1}日`));
 const TAB={保全:[['now','今日'],['task','交辦'],['hand','交接'],['rules','規範']],管委會:[['home','總覽'],['task','交辦'],['log','日誌'],['rules','規範']],物業經理:[['home','督導'],['task','交辦'],['log','日誌'],['rules','規範'],['set','設定']]};
 const app=document.getElementById('app'),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -90,12 +90,12 @@ const duty=D=>D.duty.start?`${esc(D.duty.start.w)}值勤，${hm(D.duty.start.t)}
 const prog=D=>NK.map(k=>{const s=stat(D,k);return s.all?`<div class="r"><b class="x">${NODE[k][0]}</b><span>${s.done} / ${s.all}</span></div><div class="m"><i style="width:${s.done/s.all*100}%"></i></div>${s.miss.length?`<small class="bad">未完成：${esc(s.miss.join('、'))}</small>`:''}`:''}).join('')+(D.duty.end?.why?`<p class="bad pre">未完成原因：${esc(D.duty.end.why)}</p>`:'');
 const signs=D=>D.signs.map(s=>`<small>${esc(s.w)} ${tm(s.t)} 已簽核${s.x?'：'+esc(s.x):''}</small>`).join('');
 const V={
-now(){const D=T0(),st=S.duty.start,end=S.duty.end,nl=S.logs.filter(l=>l.who.startsWith('管委會')&&off(l.t)&&(!S.prev||l.t>=S.prev.t)),gate=!stat(D,'開哨').left.length;
+now(){const D=T0(),st=S.duty.start,end=S.duty.end,nl=S.logs.filter(l=>l.who.startsWith('管委會')&&off(l.t)&&(!S.prev||l.t>=S.prev.t));
 const hv=`<div class="c"><h2>前一次交接</h2>${S.prev?`<small>${esc(S.prev.w)}，${tm(S.prev.t)}</small><p class="pre">${esc(S.prev.x)}</p>`:none('還沒有交接紀錄。')}<h3>下班後管委會紀錄</h3>${nl.map(l=>`<div class="it"><small>${tm(l.t)} ${esc(l.spot)}，${esc(l.who)}</small><p class="pre">${esc(l.txt)}</p>${img(l.p)}${l.task&&task(l.task)?btn('open','看交辦進度','',l.task):''}</div>`).join('')||none('沒有紀錄。')}${st?`<b>${esc(st.w)} ${hm(st.t)} 已確認上班</b>`:btn('start','我已讀，開始上班','go')}</div>`;
 const auto=NK.find(k=>stat(D,k).left.length&&(hour()>=15||!['晚巡','閉哨'].includes(k))),opened=U.node??auto;
 const w=Object.keys(pend.ids).length;
 return `${pend.err?`<div class="c"><p class="bad" role="alert">${w} 項還沒送出：${esc(pend.err)}</p>${btn('retry','再送一次','go')}</div>`:''}${st?'':hv}${S.tasks.some(mine)?`<div class="c"><h2>要處理的交辦</h2>${S.tasks.filter(mine).map(t=>`<div class="it">${card(t)}</div>`).join('')}</div>`:''}<div class="r two">${btn('bad','通報異常','no')}${btn('new','新增日誌','go')}</div>
-${NK.map(k=>{const s=stat(D,k);if(!s.all)return'';const o=opened===k,lock=!st?'請先確認上班。':end?'今天已經下班。':k!=='開哨'&&!gate?'請先完成開哨檢核。':'';
+${NK.map(k=>{const s=stat(D,k);if(!s.all)return'';const o=opened===k,lock=!st?'請先確認上班。':end?'今天已經下班。':'';
 return`<div class="c"><button class="rl" data-a="node" data-id="${k}" aria-expanded="${o}"><span class="x"><h2>${NODE[k][0]}</h2><small>${NODE[k][1]}</small></span><b class="${s.left.length?'':'ok'}">${s.left.length?`${s.done} / ${s.all}`:'完成'}</b></button>${o?`${lock?`<small class="bad">${lock}</small>`:''}${S.items.filter(i=>i.node===k).map(i=>{const c=D.checks[i.id];return`<div class="it"><div><b>${esc(i.name)}</b>${i.note?`<br><small>${esc(i.note)}</small>`:''}</div>${c?`<span class="r"><span class="x ${c.r==='異常'?'bad':''}">${c.wait?'已勾選':hm(c.t)+' '+(c.r==='異常'?'異常，已記錄':c.r)}</span>${lock?'':btn('undo','更正','',i.id)}</span>${img(c.p)}`:lock?'':`<span class="r two">${btn('ok',i.how==='須拍照'?'拍照確認':i.how==='完成'?'完成':'正常','go',i.id)}${btn('ng','異常','no',i.id)}</span>`}</div>`}).join('')}`:''}</div>`}).join('')}
 ${st?hv:''}<div class="c"><h2>今日日誌</h2>${D.logs.map(log).join('')||none('還沒有紀錄。')}</div>`},
 task(){const F=[['mine','要我處理'],['open','全部未結'],['late','逾期'],['check','待驗收'],['done','已結案']],T=S.tasks.filter(t=>U.f==='mine'?mine(t):U.f==='done'?t.s===3:U.f==='late'?late(t):U.f==='check'?t.s===2:t.s<3);if(U.f!=='done')T.sort((a,b)=>a.due<b.due?-1:1);
