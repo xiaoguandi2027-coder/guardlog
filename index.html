@@ -58,64 +58,85 @@ small,.dim{font-size:14px;color:var(--dim)}
 img.p{max-width:170px;border-radius:10px;display:block}
 .pre{white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
-<style>.ph{display:flex!important;flex:1;width:100%;max-width:640px;margin:0 auto;border:0!important;border-radius:0!important}.ctr{flex:1;display:grid;place-content:center;justify-items:center;gap:14px;padding:24px;text-align:center;max-width:420px;margin:auto}button:disabled{opacity:.55}.rl{display:flex;gap:12px;align-items:center;text-align:left;border:0;padding:4px 0;width:100%;background:none}.rl .x{flex:1}.rl span{color:var(--key);flex:none}.hd .r button{background:none;color:#fff;border-color:#ffffff80}</style>
+<style>.ph{display:flex!important;flex:1;width:100%;max-width:640px;margin:0 auto;border:0!important;border-radius:0!important}.ctr{flex:1;display:grid;place-content:center;justify-items:center;gap:14px;padding:24px;text-align:center;max-width:420px;margin:auto}button:disabled{opacity:.55}.rl{display:flex;gap:12px;align-items:center;text-align:left;border:0;padding:4px 0;width:100%;background:none}.rl .x{flex:1}.rl>span:not(.x){color:var(--key);flex:none}.rl .ok{color:var(--key)}.two button{flex:1}.hd .r button{background:none;color:#fff;border-color:#ffffff80}</style>
 <section class="ph" id="app"><div class="ctr"><h2>社區值勤日誌</h2><p>載入中…</p></div></section>
 <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <script>
 {
-const ST=['待接單','處理中','待驗收','已結案'],CAT=['設備異常','訪客','包裹','廠商進出','住戶反映','其他'],SPOT=['大門','頂樓','B1','B2'],PLACE=[...SPOT,'中庭','垃圾房','樓梯間','其他'];
-const RN={早巡:'早上上班後',晚巡:'晚上七點下班前'},ROLES=['待核准','保全','物業經理','管委會','停用'];
-const TAB={保全:[['now','今日'],['task','交辦'],['hand','交接'],['rules','規範']],管委會:[['home','總覽'],['task','交辦'],['log','日誌'],['rules','規範']],物業經理:[['home','督導'],['task','交辦'],['log','日誌'],['rules','規範'],['people','人員']]};
+const ST=['待接單','處理中','待驗收','已結案'],ROLES=['待核准','保全','物業經理','管委會','停用'],HOWS=['正常或異常','完成','須拍照'],OPTS=['異常類別','一般類別','地點'];
+const NODE={開哨:['開哨檢核','07:00，上班後先完成',9],早巡:['早巡','早上',12],早晨:['早晨確認','07:30–09:00',10],晚巡:['晚巡','下班前',19],閉哨:['閉哨檢核','18:30–19:00',19]},NK=Object.keys(NODE);
+const FREQ=['每天',...'一二三四五六日'].map((x,i)=>i?'每週'+x:x).concat(Array.from({length:28},(_,i)=>`每月${i+1}日`));
+const TAB={保全:[['now','今日'],['task','交辦'],['hand','交接'],['rules','規範']],管委會:[['home','總覽'],['task','交辦'],['log','日誌'],['rules','規範']],物業經理:[['home','督導'],['task','交辦'],['log','日誌'],['rules','規範'],['set','設定']]};
 const app=document.getElementById('app'),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const store={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{}}};
 /* 時間一律用台灣時間的文字「yyyy-MM-dd HH:mm:ss」 */
-const now=()=>new Date(Date.now()+288e5).toISOString().slice(0,19).replace('T',' '),today=()=>now().slice(0,10),plus=n=>new Date(Date.now()+288e5+n*864e5).toISOString().slice(0,10);
+const now=()=>new Date(Date.now()+288e5).toISOString().slice(0,19).replace('T',' '),today=()=>now().slice(0,10),hour=()=>+now().slice(11,13),plus=n=>new Date(Date.now()+288e5+n*864e5).toISOString().slice(0,10);
 const hm=t=>t.slice(11,16),dd=d=>+d.slice(5,7)+'/'+ +d.slice(8,10),tm=t=>(t.slice(0,10)===today()?'今天':t.slice(0,10)===plus(-1)?'昨天':dd(t))+' '+hm(t),off=t=>{const h=+t.slice(11,13);return h<7||h>=19};
-let S=null,sess=store.get('guard-session'),U={tab:'',f:'open',sh:null,busy:false,msg:'',day:null},pics={};
-const role=()=>S.me.role,late=t=>t.s<3&&t.due<today(),can=t=>role()==='物業經理'||role()==='保全'&&t.own==='保全',task=id=>S.tasks.find(t=>t.id===id);
+let S=null,sess=store.get('guard-session'),U={tab:'',f:'open',sub:'people',sh:null,busy:false,msg:'',day:null},pics={};
+/* 已按「正常」但還沒送到後端的檢核項目 */
+let pend={d:'',ids:{},rid:'',sent:'',err:''},flight=null,timer=0;
+try{const p=JSON.parse(store.get('guard-pend')||'null');if(p&&p.d===today())pend={...pend,...p,err:''}}catch{}
+const savePend=()=>store.set('guard-pend',Object.keys(pend.ids).length?JSON.stringify(pend):null);
+const role=()=>S.me.role,late=t=>t.s<3&&t.due<today(),can=t=>role()===t.own||role()==='物業經理'&&t.own==='保全',mine=t=>t.own===role()&&t.s<2||t.chk===role()&&t.s===2,task=id=>S.tasks.find(t=>t.id===id);
 const findLog=id=>S.logs.find(l=>l.id===id)||U.day?.logs.find(l=>l.id===id);
 const btn=(a,x,c='',id='')=>`<button data-a="${a}" data-id="${esc(id)}" class="${c}" ${U.busy?'disabled':''}>${x}</button>`;
 const none=x=>`<p class="dim">${x}</p>`,img=p=>p?pics[p]?`<img class="p" src="${pics[p]}" alt="照片">`:btn('pic','看照片','',p):'';
-const card=t=>`<button class="tk" data-a="open" data-id="${esc(t.id)}"><span class="r"><span class="tag">${ST[t.s]}</span>${late(t)?'<span class="tag b">逾期</span>':''}${t.urg?'<span class="tag b">急件</span>':''}</span><b>${esc(t.title)}</b><small>${esc(t.own)}負責，期限 ${dd(t.due)}</small></button>`;
-const log=l=>`<div class="it"><span class="r"><b>${hm(l.t)}</b><span class="tag ${l.cat==='設備異常'?'b':''}">${esc(l.cat)}</span>${off(l.t)?'<span class="tag">非值勤時段</span>':''}<small class="x">${esc(l.spot)}，${esc(l.who)}</small></span><p class="pre">${esc(l.txt)}</p>${img(l.p)}${l.add.map(a=>`<small class="pre">補充 ${tm(a.t)} ${esc(a.w)}：${esc(a.x)}</small>`).join('')}<span class="r">${role()==='保全'||l.by===S.me.id?btn('amend','補充','',l.id):''}${l.task?(task(l.task)?btn('open','看交辦進度','',l.task):''):btn('conv','轉為交辦','',l.id)}</span></div>`;
-const cnt=(p,k)=>Object.keys(p[k]).length,due=(k,D)=>D.d!==today()||D.duty.end||+now().slice(11,13)>=(k==='早巡'?12:19),miss=(k,D)=>due(k,D)?SPOT.filter(s=>!D.patrol[k][s]):[];
-const T0=()=>({d:today(),logs:S.logs.filter(l=>l.t.slice(0,10)===today()),patrol:S.patrol,duty:S.duty});
-const duty=D=>D.duty.start?`${esc(D.duty.start.w)}值勤，${D.duty.end?hm(D.duty.end.t)+' 已下班':hm(D.duty.start.t)+' 上班'}`:'<span class="bad">尚未有人確認上班</span>';
-const prog=D=>Object.keys(RN).map(k=>`<div class="r"><b class="x">${k}</b><span>${cnt(D.patrol,k)} / 4</span></div><div class="m"><i style="width:${cnt(D.patrol,k)*25}%"></i></div>${miss(k,D).length?`<small class="bad">未巡查：${miss(k,D).join('、')}</small>`:''}`).join('');
+const card=t=>`<button class="tk" data-a="open" data-id="${esc(t.id)}"><span class="r"><span class="tag">${ST[t.s]}</span>${late(t)?'<span class="tag b">逾期</span>':''}${t.urg?'<span class="tag b">急件</span>':''}</span><b>${esc(t.title)}</b><small>${esc(t.from)}指派給${esc(t.own)}，期限 ${dd(t.due)}</small></button>`;
+const log=l=>`<div class="it"><span class="r"><b>${hm(l.t)}</b><span class="tag ${l.bad?'b':''}">${esc(l.cat)}</span>${off(l.t)?'<span class="tag">非值勤時段</span>':''}<small class="x">${esc(l.spot)}，${esc(l.who)}</small></span><p class="pre">${esc(l.txt)}</p>${img(l.p)}${l.add.map(a=>`<small class="pre">補充 ${tm(a.t)} ${esc(a.w)}：${esc(a.x)}</small>`).join('')}<span class="r">${role()==='保全'||l.by===S.me.id?btn('amend','補充','',l.id):''}${l.task?(task(l.task)?btn('open','看交辦進度','',l.task):''):btn('conv','轉為交辦','',l.id)}</span></div>`;
+/* 某一天的資料;今天的要加上還沒送出的項目 */
+const T0=()=>{const c={...S.checks};S.items.forEach(i=>{if(pend.ids[i.id]&&!c[i.id])c[i.id]={node:i.node,name:i.name,r:i.how==='完成'?'完成':'正常',t:'',wait:true}});return{d:today(),logs:S.logs.filter(l=>l.t.slice(0,10)===today()),items:S.items,checks:c,duty:S.duty,signs:S.signs}};
+const stat=(D,k)=>{const done=Object.values(D.checks).filter(c=>c.node===k).length,m=D.duty.end?D.duty.end.miss.filter(x=>x.startsWith(k+'：')).map(x=>x.slice(k.length+1)):D.items.filter(i=>i.node===k&&!D.checks[i.id]).map(i=>i.name);return{done,all:done+m.length,miss:D.duty.end||D.d<today()||hour()>=NODE[k][2]?m:[],left:m}};
+const duty=D=>D.duty.start?`${esc(D.duty.start.w)}值勤，${hm(D.duty.start.t)} 上班${D.duty.end?'，'+hm(D.duty.end.t)+' 下班':''}`:D.d===today()?'<span class="bad">尚未有人確認上班</span>':'沒有上班紀錄';
+const prog=D=>NK.map(k=>{const s=stat(D,k);return s.all?`<div class="r"><b class="x">${NODE[k][0]}</b><span>${s.done} / ${s.all}</span></div><div class="m"><i style="width:${s.done/s.all*100}%"></i></div>${s.miss.length?`<small class="bad">未完成：${esc(s.miss.join('、'))}</small>`:''}`:''}).join('')+(D.duty.end?.why?`<p class="bad pre">未完成原因：${esc(D.duty.end.why)}</p>`:'');
+const signs=D=>D.signs.map(s=>`<small>${esc(s.w)} ${tm(s.t)} 已簽核${s.x?'：'+esc(s.x):''}</small>`).join('');
 const V={
-now(){const st=S.duty.start,nl=S.logs.filter(l=>l.who.startsWith('管委會')&&off(l.t)&&(!S.prev||l.t>=S.prev.t));
+now(){const D=T0(),st=S.duty.start,end=S.duty.end,nl=S.logs.filter(l=>l.who.startsWith('管委會')&&off(l.t)&&(!S.prev||l.t>=S.prev.t)),gate=!stat(D,'開哨').left.length;
 const hv=`<div class="c"><h2>前一次交接</h2>${S.prev?`<small>${esc(S.prev.w)}，${tm(S.prev.t)}</small><p class="pre">${esc(S.prev.x)}</p>`:none('還沒有交接紀錄。')}<h3>下班後管委會紀錄</h3>${nl.map(l=>`<div class="it"><small>${tm(l.t)} ${esc(l.spot)}，${esc(l.who)}</small><p class="pre">${esc(l.txt)}</p>${img(l.p)}${l.task&&task(l.task)?btn('open','看交辦進度','',l.task):''}</div>`).join('')||none('沒有紀錄。')}${st?`<b>${esc(st.w)} ${hm(st.t)} 已確認上班</b>`:btn('start','我已讀，開始上班','go')}</div>`;
-return `${st?'':hv}${btn('new','新增日誌','go')}${Object.keys(RN).sort((a,b)=>(cnt(S.patrol,a)===4)-(cnt(S.patrol,b)===4)).map(k=>`<div class="c"><div class="r"><h2 class="x">${k}</h2><b>${cnt(S.patrol,k)} / 4</b></div><small>${RN[k]}</small>${SPOT.map(s=>{const p=S.patrol[k][s];return`<div class="it r"><span class="x"><b>${s}</b><br><small>${p?hm(p.t)+(p.r==='正常'?' 正常':' 異常，已記錄'):'尚未巡查'}</small></span>${p?btn('pundo','更正','',k+'-'+s):btn('pok','正常','go',k+'-'+s)+btn('pbad','異常','no',k+'-'+s)}</div>`}).join('')}</div>`).join('')}${st?hv:''}<div class="c"><h2>今日日誌</h2>${T0().logs.map(log).join('')||none('還沒有紀錄。')}</div>`},
-task(){const F=[['open','未結'],['late','逾期'],['check','待驗收'],['done','已結案']],T=S.tasks.filter(t=>U.f==='done'?t.s===3:U.f==='late'?late(t):U.f==='check'?t.s===2:t.s<3);if(U.f!=='done')T.sort((a,b)=>a.due<b.due?-1:1);
-return `${role()!=='保全'?btn('newtask','新增交辦','go'):''}<div class="r">${F.map(f=>`<button data-a="filter" data-id="${f[0]}" aria-pressed="${U.f===f[0]}">${f[1]}</button>`).join('')}</div>${T.map(card).join('')||none('這個分類目前沒有事項。')}`},
-hand(){const n=Object.keys(RN).flatMap(k=>SPOT.filter(s=>!S.patrol[k][s]).map(s=>k+' '+s)),o=S.tasks.filter(t=>t.s<2);
-return `<div class="c"><h2>今日摘要</h2><p>日誌 ${T0().logs.length} 筆，早巡 ${cnt(S.patrol,'早巡')} / 4，晚巡 ${cnt(S.patrol,'晚巡')} / 4</p>${n.length?`<p class="bad">尚未巡查：${n.join('、')}</p>`:''}<p>帶到明天的交辦：${o.length} 件</p></div>${S.duty.end?`<div class="c"><h2>已送出交接</h2><small>${esc(S.duty.end.w)}，${hm(S.duty.end.t)}</small><p class="pre">${esc(S.duty.end.x)}</p></div>`:S.duty.start?btn('hand','填寫交接並下班','go'):none('確認上班後才能填寫交接。')}${o.map(card).join('')}`},
-home(){const o=S.tasks.filter(t=>t.s<3),b=role()==='管委會',q=b?o.filter(t=>t.s===2):o.filter(t=>late(t)||t.s===0),D=T0(),w=(S.people||[]).filter(p=>p.role==='待核准').length;
-return `${w?btn('goppl',`有 ${w} 人等待核准`,'go'):''}<div class="n">${[['open','未結',o.length],['late','逾期',o.filter(late).length],['check','待驗收',o.filter(t=>t.s===2).length]].map(x=>`<button data-a="jump" data-id="${x[0]}"><b class="${x[0]==='late'&&x[2]?'bad':''}">${x[2]}</b>${x[1]}</button>`).join('')}</div>${b?btn('night','記錄夜間狀況','go'):''}<h2>${b?'等您驗收':'逾期或還沒人接'}</h2>${q.map(card).join('')||none('目前沒有。')}<div class="c"><h2>今日社區狀況</h2><p>${duty(D)}</p>${prog(D)}<p>設備異常 ${D.logs.filter(l=>l.cat==='設備異常').length} 件</p></div>${btn('newtask','新增交辦')}`},
-log(){const D=U.day||T0();return `${role()==='管委會'?btn('night','記錄夜間狀況','go'):''}<div class="c"><label><b>查看日期</b><br><input type="date" id="day" max="${today()}" value="${D.d}" style="width:100%;min-height:46px;font-size:16px;border:1px solid var(--dim);border-radius:10px;padding:8px 12px;background:var(--card)"></label></div><div class="c"><h2>${dd(D.d)} 值勤</h2><p>${D.duty.start||D.d===today()?duty(D):'沒有上班紀錄'}</p>${prog(D)}${D.duty.end?`<p class="pre">交接：${esc(D.duty.end.x)}</p>`:''}${btn('report','產生日報')}</div><div class="c"><h2>日誌</h2>${D.logs.map(log).join('')||none('這天沒有紀錄。')}</div>`},
+const auto=NK.find(k=>stat(D,k).left.length&&(hour()>=15||!['晚巡','閉哨'].includes(k))),opened=U.node??auto;
+const w=Object.keys(pend.ids).length;
+return `${pend.err?`<div class="c"><p class="bad" role="alert">${w} 項還沒送出：${esc(pend.err)}</p>${btn('retry','再送一次','go')}</div>`:''}${st?'':hv}${S.tasks.some(mine)?`<div class="c"><h2>要處理的交辦</h2>${S.tasks.filter(mine).map(t=>`<div class="it">${card(t)}</div>`).join('')}</div>`:''}<div class="r two">${btn('bad','通報異常','no')}${btn('new','新增日誌','go')}</div>
+${NK.map(k=>{const s=stat(D,k);if(!s.all)return'';const o=opened===k,lock=!st?'請先確認上班。':end?'今天已經下班。':k!=='開哨'&&!gate?'請先完成開哨檢核。':'';
+return`<div class="c"><button class="rl" data-a="node" data-id="${k}" aria-expanded="${o}"><span class="x"><h2>${NODE[k][0]}</h2><small>${NODE[k][1]}</small></span><b class="${s.left.length?'':'ok'}">${s.left.length?`${s.done} / ${s.all}`:'完成'}</b></button>${o?`${lock?`<small class="bad">${lock}</small>`:''}${S.items.filter(i=>i.node===k).map(i=>{const c=D.checks[i.id];return`<div class="it"><div><b>${esc(i.name)}</b>${i.note?`<br><small>${esc(i.note)}</small>`:''}</div>${c?`<span class="r"><span class="x ${c.r==='異常'?'bad':''}">${c.wait?'已勾選':hm(c.t)+' '+(c.r==='異常'?'異常，已記錄':c.r)}</span>${lock?'':btn('undo','更正','',i.id)}</span>${img(c.p)}`:lock?'':`<span class="r two">${btn('ok',i.how==='須拍照'?'拍照確認':i.how==='完成'?'完成':'正常','go',i.id)}${btn('ng','異常','no',i.id)}</span>`}</div>`}).join('')}`:''}</div>`}).join('')}
+${st?hv:''}<div class="c"><h2>今日日誌</h2>${D.logs.map(log).join('')||none('還沒有紀錄。')}</div>`},
+task(){const F=[['mine','要我處理'],['open','全部未結'],['late','逾期'],['check','待驗收'],['done','已結案']],T=S.tasks.filter(t=>U.f==='mine'?mine(t):U.f==='done'?t.s===3:U.f==='late'?late(t):U.f==='check'?t.s===2:t.s<3);if(U.f!=='done')T.sort((a,b)=>a.due<b.due?-1:1);
+return `${btn('newtask','新增交辦','go')}<div class="r">${F.map(f=>`<button data-a="filter" data-id="${f[0]}" aria-pressed="${U.f===f[0]}">${f[1]}</button>`).join('')}</div>${T.map(card).join('')||none('這個分類目前沒有事項。')}`},
+hand(){const D=T0(),o=S.tasks.filter(t=>t.s<2),e=S.duty.end;
+return `<div class="c"><h2>今日摘要</h2><p>日誌 ${D.logs.length} 筆，異常 ${D.logs.filter(l=>l.bad).length} 件</p>${prog(D)}${!e&&NK.some(k=>stat(D,k).left.length)?'<small>還沒完成的項目，下班時要填寫原因。</small>':''}<p>帶到明天的交辦：${o.length} 件</p></div>${e?`<div class="c"><h2>已送出交接</h2><small>${esc(e.w)}，${hm(e.t)}</small><p class="pre">${esc(e.x)}</p>${signs(D)||'<small>等待管委會或物業經理簽核。</small>'}</div>`:S.duty.start?btn('hand','填寫交接並下班','go'):none('確認上班後才能填寫交接。')}${o.map(card).join('')}`},
+home(){const o=S.tasks.filter(t=>t.s<3),b=role()==='管委會',q=o.filter(t=>mine(t)||!b&&(late(t)||t.s===0)),D=T0(),w=(S.people||[]).filter(p=>p.role==='待核准').length;
+return `${w?btn('goppl',`有 ${w} 人等待核准`,'go'):''}<div class="n">${[['open','未結',o.length],['late','逾期',o.filter(late).length],['check','待驗收',o.filter(t=>t.s===2).length]].map(x=>`<button data-a="jump" data-id="${x[0]}"><b class="${x[0]==='late'&&x[2]?'bad':''}">${x[2]}</b>${x[1]}</button>`).join('')}</div>${b?btn('night','記錄夜間狀況','go'):''}${S.tosign.length?`<div class="c"><h2>待簽核日報</h2><div class="r">${S.tosign.map(d=>btn('today',dd(d),'',d)).join('')}</div></div>`:''}<h2>${b?'需要您處理':'需要處理、逾期或還沒人接'}</h2>${q.map(card).join('')||none('目前沒有。')}<div class="c"><h2>今日社區狀況</h2><p>${duty(D)}</p>${prog(D)}<p>異常 ${D.logs.filter(l=>l.bad).length} 件</p></div>${btn('newtask','新增交辦')}`},
+log(){const D=U.day||T0(),mine=D.signs.some(s=>s.by===S.me.id);return `${role()==='管委會'?btn('night','記錄夜間狀況','go'):''}<div class="c"><label><b>查看日期</b><br><input type="date" id="day" max="${today()}" value="${D.d}" style="width:100%;min-height:46px;font-size:16px;border:1px solid var(--dim);border-radius:10px;padding:8px 12px;background:var(--card)"></label></div><div class="c"><h2>${dd(D.d)} 值勤</h2><p>${duty(D)}</p>${prog(D)}${D.duty.end?`<p class="pre">交接：${esc(D.duty.end.x)}</p>`:''}${signs(D)}<div class="r">${D.duty.end&&!mine?btn('sign','簽核日報','go',D.d):''}${btn('report','產生日報')}</div>${D.duty.end?'':'<small>保全下班並送出交接後，才能簽核。</small>'}</div>${Object.values(D.checks).some(c=>c.p)?`<div class="c"><h2>檢核照片</h2>${Object.values(D.checks).filter(c=>c.p).map(c=>`<div class="it"><small>${hm(c.t)} ${esc(c.node)}：${esc(c.name)}（${esc(c.r)}）</small>${img(c.p)}</div>`).join('')}</div>`:''}<div class="c"><h2>日誌</h2>${D.logs.map(log).join('')||none('這天沒有紀錄。')}</div>`},
 rules(){const R=S.rules||[],e=role()!=='保全';return `${e?btn('newrule','新增規範','go'):''}${[...new Set(R.map(r=>r.cat))].map(c=>`<div class="c"><h2>${esc(c)}</h2>${R.filter(r=>r.cat===c).map(r=>{const o=U.rule===r.id;return`<div class="it"><button data-a="rule" data-id="${esc(r.id)}" aria-expanded="${o}" class="rl"><b class="x">${esc(r.title)}</b><span>${o?'收合':'查看'}</span></button>${o?`<p class="pre">${esc(r.txt)}</p><small>${dd(r.t)} 更新，${esc(r.w)}</small>${e?`<span class="r">${btn('editrule','修改','',r.id)}</span>`:''}`:''}</div>`}).join('')}</div>`).join('')||none('還沒有規範。')}`},
-people(){return `<p class="dim">新的人用 LINE 登入後會出現在這裡，核准後才能使用。離職請改為「停用」。</p>`+[...S.people].sort((a,b)=>(b.role==='待核准')-(a.role==='待核准')).map(p=>`<div class="c"><div class="r"><b class="x">${esc(p.name)}</b><span class="tag ${p.role==='待核准'?'b':''}">${esc(p.role)}${p.title?' '+esc(p.title):''}</span></div>${p.id===S.me.id?'<small>這是你</small>':btn('person',p.role==='待核准'?'核准':'修改',p.role==='待核准'?'go':'',p.id)}</div>`).join('')}};
-const opt=(a,v)=>a.map(x=>`<option ${x===v?'selected':''}>${x}</option>`).join('');
-const area=(f,l,d)=>`<label>${l}<textarea id="f-${f}" data-f="${f}" rows="3" maxlength="2000">${esc(d[f])}</textarea></label>`,text=(f,l,d,m)=>`<label>${l}<input id="f-${f}" data-f="${f}" maxlength="${m}" value="${esc(d[f])}"></label>`;
-const photo=d=>`<label>照片<input type="file" accept="image/*" id="f-photo" data-photo></label>${d.p?`<img class="p" src="${d.p}" alt="已選照片">`:''}`;
-const own=d=>`<label>負責人<select id="f-own" data-f="own">${opt(['保全','物業經理'],d.own)}</select></label><label>期限<input type="date" id="f-due" data-f="due" value="${esc(d.due)}"></label><label class="ck"><input type="checkbox" id="f-urg" data-f="urg" ${d.urg?'checked':''}>急件</label>`;
+set(){return `<div class="r">${[['people','人員'],['items','檢核項目'],['opts','類別與地點']].map(x=>`<button data-a="sub" data-id="${x[0]}" aria-pressed="${U.sub===x[0]}">${x[1]}</button>`).join('')}</div>${{
+people:()=>`<p class="dim">新的人用 LINE 登入後會出現在這裡，核准後才能使用。離職請改為「停用」。</p>`+[...S.people].sort((a,b)=>(b.role==='待核准')-(a.role==='待核准')).map(p=>`<div class="c"><div class="r"><b class="x">${esc(p.name)}</b><span class="tag ${p.role==='待核准'?'b':''}">${esc(p.role)}${p.title?' '+esc(p.title):''}</span></div>${p.id===S.me.id?'<small>這是你</small>':btn('person',p.role==='待核准'?'核准':'修改',p.role==='待核准'?'go':'',p.id)}</div>`).join(''),
+items:()=>`<p class="dim">修改後從今天開始生效，過去的紀錄不會改變。</p>`+NK.map(k=>{const L=S.allItems.filter(i=>i.node===k);let n=0;return`<div class="c"><h2>${NODE[k][0]}</h2>${L.map(i=>{const first=i.stop||!n++;return`<div class="it"><div class="r"><b class="x">${esc(i.name)}</b>${i.stop?'<span class="tag b">已停用</span>':''}</div><small>${esc(i.freq)}，${esc(i.how)}${i.note?'。'+esc(i.note):''}</small><span class="r">${btn('edititem','修改','',i.id)}${first?'':btn('up','上移','',i.id)}</span></div>`}).join('')}${btn('newitem','新增'+NODE[k][0]+'項目','go',k)}</div>`}).join(''),
+opts:()=>OPTS.map(k=>`<div class="c"><h2>${k}</h2><small>${{異常類別:'通報異常時選擇，會自動追蹤',一般類別:'新增日誌時選擇',地點:'日誌和異常共用'}[k]}</small><div class="r">${S.allOpts.filter(o=>o.type===k).map(o=>btn('editopt',esc(o.name)+(o.stop?'（停用）':''),'',o.id)).join('')}</div>${btn('newopt','新增','go',k)}</div>`).join('')}[U.sub]()}`}};
+const opt=(a,v)=>a.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('');
+const sel=(f,l,a,d)=>`<label>${l}<select id="f-${f}" data-f="${f}">${opt(a,d[f])}</select></label>`,chk=(f,l,d,re='')=>`<label class="ck"><input type="checkbox" id="f-${f}" data-f="${f}" ${re} ${d[f]?'checked':''}>${l}</label>`;
+const area=(f,l,d,rows=3,max=2000)=>`<label>${l}<textarea id="f-${f}" data-f="${f}" rows="${rows}" maxlength="${max}">${esc(d[f])}</textarea></label>`,text=(f,l,d,m)=>`<label>${l}<input id="f-${f}" data-f="${f}" maxlength="${m}" value="${esc(d[f])}"></label>`;
+const photo=(d,l='照片',cam='')=>`<label>${l}<input type="file" accept="image/*" ${cam} id="f-photo" data-photo></label>${d.p?`<img class="p" src="${d.p}" alt="已選照片">`:''}`;
+const own=d=>`${sel('own','指派給',['保全','物業經理','管委會'],d)}<label>期限<input type="date" id="f-due" data-f="due" value="${esc(d.due)}"></label>${chk('urg','急件',d)}`;
 const Q={
-log:d=>[d.night?'記錄夜間狀況':'新增日誌',`${d.night?`<small>用於晚上七點到早上七點沒有保全的時段。</small><label>發生時間<input type="datetime-local" id="f-at" data-f="at" value="${esc(d.at)}"></label><small>沒填就用現在時間。</small>`:''}<label>類別<select id="f-cat" data-f="cat">${opt(CAT,d.cat)}</select></label>${d.round?`<p><b>${d.round}：${d.spot}</b></p>`:`<label>地點<select id="f-spot" data-f="spot">${opt(PLACE,d.spot)}</select></label>`}${area('txt','狀況說明',d)}${photo(d)}<label class="ck"><input type="checkbox" id="f-mk" data-f="mk" data-re ${d.mk?'checked':''}>同時轉為交辦事項</label>${d.mk?own(d):''}<small>送出後不能修改，只能補充。</small>`,'送出'],
+log:d=>[d.night?'記錄夜間狀況':d.bad?'通報異常':'新增日誌',`${d.check?`<p><b>${esc(d.label)}</b></p>`:''}${d.night?`<small>用於晚上七點到早上七點沒有保全的時段。</small><label>發生時間<input type="datetime-local" id="f-at" data-f="at" value="${esc(d.at)}"></label><small>沒填就用現在時間。</small>`:''}${sel('cat','類別',d.night?[...S.opts.異常類別,...S.opts.一般類別]:S.opts[d.bad?'異常類別':'一般類別'],d)}${sel('spot','地點',S.opts.地點,d)}${area('txt','狀況說明',d)}${photo(d,d.check?'現場照片（必填）':'照片')}${d.check?'<small>會自動建立交辦，追蹤到結案為止。</small>':chk('mk','同時轉為交辦事項，追蹤到結案',d,'data-re')}${d.mk||d.check?own(d):''}<small>送出後不能修改，只能補充。</small>`,'送出'],
+checkp:d=>['拍照確認',`<p><b>${esc(d.label)}</b><br><small>${esc(d.note)}</small></p>${photo(d,'現場照片（必填）','capture="environment"')}<small>有問題請關閉，改按「異常」。</small>`,'送出，狀況正常'],
 newtask:d=>[d.log?'轉為交辦':'新增交辦',`${text('title','事項',d,80)}${area('txt','說明',d)}${own(d)}`,'建立交辦'],
 amend:d=>['補充日誌',`<p class="pre">${esc(findLog(d.id)?.txt)}</p>${area('txt','補充內容',d)}`,'送出補充'],
-end:d=>['下班交接',area('txt','明天上班要注意',d)+'<small>送出後今天就不能再交接一次。</small>','送出交接'],
-done:d=>['回報完成',area('txt','處理結果',d)+photo(d)+'<small>需附照片，送出後由管委會任一位委員驗收。</small>','送出驗收'],
+end:d=>{const L=NK.flatMap(k=>stat(T0(),k).left.map(n=>NODE[k][0]+'：'+n));return['下班交接',`${area('txt','明天上班要注意',d)}<small>可用手機鍵盤的麥克風說話輸入。沒有事項請寫「無」。</small>${L.length?`<p class="bad">還有 ${L.length} 項沒完成：${esc(L.join('、'))}</p>${area('why','未完成原因（必填）',d,2,500)}`:''}<small>送出後即完成今天的下班簽退，不能再修改檢核。</small>`,'送出並下班']},
+sign:d=>[dd(d.d)+' 日報簽核',area('txt','備註（可不填）',d,2,500),'確認簽核'],
+done:d=>['回報完成',area('txt','處理結果',d)+photo(d,task(d.id).own==='管委會'?'照片（可不附）':'完成照片（必填）')+`<small>送出後由${esc(task(d.id).chk)}驗收。</small>`,'送出驗收'],
 back:d=>['退回重做',area('txt','退回原因',d),'退回'],note:d=>['回報進度',area('txt','目前進度',d),'送出'],
-rule:d=>[d.id?'修改規範':'新增規範',`${text('cat','分類',d,40)}${text('title','標題',d,60)}<label>內容<textarea id="f-txt" data-f="txt" rows="12" maxlength="5000">${esc(d.txt)}</textarea></label>${d.id?`<label class="ck"><input type="checkbox" id="f-stop" data-f="stop" ${d.stop?'checked':''}>停用這一條（保全不會再看到）</label>`:''}`,'儲存'],
-member:d=>['人員設定',`${text('name','姓名',d,40)}<label>身分<select id="f-role" data-f="role">${opt(ROLES,d.role)}</select></label>${text('title','職稱（委員請填，例如主委）',d,20)}`,'儲存'],
-report(){const D=U.day||T0(),o=S.tasks.filter(t=>t.s<3);return['日報',`<p class="pre" id="rep">${esc(`${dd(D.d)} 社區日報\n值勤：${D.duty.start?.w||'無'}\n${Object.keys(RN).map(k=>`${k}：${cnt(D.patrol,k)} / 4${miss(k,D).length?'，未巡查 '+miss(k,D).join('、'):''}`).join('\n')}\n\n日誌\n${[...D.logs].reverse().map(l=>`${hm(l.t)} ${l.cat}（${l.spot}）：${l.txt}`).join('\n')||'無'}\n\n目前未結交辦\n${o.map(t=>`${t.title}，${ST[t.s]}，期限 ${dd(t.due)}${late(t)?'（逾期）':''}`).join('\n')||'無'}`)}</p>`,'複製日報']},
-open(d){const t=task(d.id);return[esc(t.title),`<div class="st">${ST.map((s,i)=>`<span class="${i<=t.s?'d':''}">${s}</span>`).join('')}</div><p class="pre">${esc(t.txt)}</p><p class="${late(t)?'bad':''}">${esc(t.own)}負責，期限 ${dd(t.due)}${late(t)?'，已逾期':''}</p><div>${t.h.map(h=>`<div class="it"><small>${tm(h.t)} ${esc(h.w)}</small><p class="pre">${esc(h.x)}</p>${img(h.p)}</div>`).join('')}</div><div class="r">${t.s===0&&can(t)?btn('accept','接單','go',t.id):''}${t.s===1&&can(t)?btn('done','回報完成','go',t.id)+btn('note','回報進度','',t.id):''}${t.s===2&&role()==='管委會'?btn('pass','驗收通過','go',t.id)+btn('back','退回重做','no',t.id):''}</div>${t.s===2&&role()!=='管委會'?'<small>等待管委會驗收。</small>':''}`]}};
+rule:d=>[d.id?'修改規範':'新增規範',`${text('cat','分類',d,40)}${text('title','標題',d,60)}${area('txt','內容',d,12,5000)}${d.id?chk('stop','停用這一條（保全不會再看到）',d):''}`,'儲存'],
+item:d=>[d.id?'修改檢核項目':'新增檢核項目',`<label>節點<select id="f-node" data-f="node">${NK.map(k=>`<option value="${k}" ${k===d.node?'selected':''}>${NODE[k][0]}</option>`).join('')}</select></label>${text('name','項目',d,40)}${area('note','說明（可不填）',d,2,200)}${sel('how','方式',HOWS,d)}${sel('freq','頻率',FREQ,d)}${d.id?chk('stop','停用（從今天起不再檢核）',d):''}`,'儲存'],
+opt:d=>[(d.id?'修改':'新增')+d.type,`${text('name','名稱',d,20)}${d.id?chk('stop','停用（過去的紀錄會保留）',d):''}`,'儲存'],
+member:d=>['人員設定',`${text('name','姓名',d,40)}${sel('role','身分',ROLES,d)}${text('title','職稱（委員請填，例如主委）',d,20)}`,'儲存'],
+report(){const D=U.day||T0(),o=S.tasks.filter(t=>t.s<3);return['日報',`<p class="pre" id="rep">${esc(`${dd(D.d)} 社區日報\n值勤：${D.duty.start?.w||'無'}\n${NK.map(k=>{const s=stat(D,k);return s.all?`${NODE[k][0]}：${s.done} / ${s.all}${s.miss.length?'，未完成 '+s.miss.join('、'):''}\n`:''}).join('')}${D.duty.end?.why?`未完成原因：${D.duty.end.why}\n`:''}\n日誌\n${[...D.logs].reverse().map(l=>`${hm(l.t)} ${l.cat}（${l.spot}）：${l.txt}`).join('\n')||'無'}\n\n交接\n${D.duty.end?.x||'尚未交接'}\n\n目前未結交辦\n${o.map(t=>`${t.title}，${ST[t.s]}，期限 ${dd(t.due)}${late(t)?'（逾期）':''}`).join('\n')||'無'}\n\n簽核\n${D.signs.map(s=>`${s.w} ${dd(s.t)} ${hm(s.t)}`).join('\n')||'尚未簽核'}`)}</p>`,'複製日報']},
+open(d){const t=task(d.id);return[esc(t.title),`<div class="st">${ST.map((s,i)=>`<span class="${i<=t.s?'d':''}">${s}</span>`).join('')}</div><p class="pre">${esc(t.txt)}</p><p class="${late(t)?'bad':''}">${esc(t.from)}指派給${esc(t.own)}，期限 ${dd(t.due)}${late(t)?'，已逾期':''}</p><div>${t.h.map(h=>`<div class="it"><small>${tm(h.t)} ${esc(h.w)}</small><p class="pre">${esc(h.x)}</p>${img(h.p)}</div>`).join('')}</div><div class="r">${t.s===0&&can(t)?btn('accept','接單','go',t.id):''}${t.s===1&&can(t)?btn('done','回報完成','go',t.id)+btn('note','回報進度','',t.id):''}${t.s===2&&role()===t.chk?btn('pass','驗收通過','go',t.id)+btn('back','退回重做','no',t.id):''}</div>${t.s===2&&role()!==t.chk?`<small>等待${esc(t.chk)}驗收。</small>`:''}`]}};
 const plain=(h,p,b='')=>{app.innerHTML=`<div class="ctr"><h2>${h}</h2><p>${esc(p)}</p>${b}</div>`};
 function draw(){
 if(!S)return;const r=role();
 if(!TAB[r])return plain(r==='停用'?'帳號已停用':'等待核准',r==='停用'?'如有疑問請聯絡物業經理。':`${S.me.name}，登入成功。請通知物業經理核准你的帳號。`,btn('refresh','重新整理','go'));
+if(!S.items)return plain('系統更新中','後端程式還沒更新，請通知管理人員完成部署。',btn('refresh','重新整理','go'));
 if(!TAB[r].some(t=>t[0]===U.tab))U.tab=TAB[r][0][0];
-const om=app.querySelector('main'),os=app.querySelector('.sh'),k=U.tab+U.f,y=om&&U.k===k?om.scrollTop:0,sy=os?os.scrollTop:0;U.k=k;
+const om=app.querySelector('main'),os=app.querySelector('.sh'),k=U.tab+U.f+U.sub,y=om&&U.k===k?om.scrollTop:0,sy=os?os.scrollTop:0;U.k=k;
 if(U.sh?.type==='open'&&!task(U.sh.d.id))U.sh=null;
 const q=U.sh&&Q[U.sh.type](U.sh.d);
 app.innerHTML=`<header class="hd"><div class="r"><div class="x"><h2>${esc(S.me.name)}</h2><p>${esc(r)}${S.me.title?' '+esc(S.me.title):''}，${dd(today())}</p></div>${btn('refresh','更新')}</div></header><main tabindex="-1">${U.msg?`<p class="c bad" role="alert">${esc(U.msg)}</p>`:''}${V[U.tab]()}</main><nav class="tabs">${TAB[r].map(t=>`<button data-a="tab" data-id="${t[0]}" aria-pressed="${U.tab===t[0]}">${t[1]}</button>`).join('')}</nav>${q?`<div class="ov"><div class="sh" role="dialog" tabindex="-1"><div class="r"><h2 class="x">${q[0]}</h2>${btn('close','關閉')}</div>${q[1]}${U.sh.err?`<p class="bad" role="alert">${esc(U.sh.err)}</p>`:''}${q[2]?btn('send',U.busy?'送出中…':q[2],'go'):''}</div></div>`:''}`;
@@ -124,54 +145,68 @@ app.querySelector('main').scrollTop=y;const s=app.querySelector('.sh');if(s){if(
 async function api(b){
 const c=new AbortController(),t=setTimeout(()=>c.abort(),45000);let r;
 try{r=await(await fetch(API_URL,{method:'POST',body:JSON.stringify({...b,s:sess}),signal:c.signal})).json()}catch{throw new Error('連線失敗，資料還沒確認送出。請檢查網路後再按一次。')}finally{clearTimeout(t)}
-if(r.err){const e=new Error(r.err);e.relogin=r.relogin;throw e}return r}
+if(r.err){const e=new Error(r.err);e.relogin=r.relogin;e.server=true;throw e}return r}
 const rid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+/* 檢核項目先記在手機,約一秒後整批送出,不用每按一次就等待 */
+function flush(){
+if(flight)return flight;const ids=Object.keys(pend.ids);if(!ids.length)return Promise.resolve();
+if(!pend.rid||pend.sent!==ids.join()){pend.rid=rid();pend.sent=ids.join()}savePend();
+return flight=(async()=>{try{const n=await api({a:'checks',ids,rid:pend.rid});ids.forEach(i=>delete pend.ids[i]);pend.rid='';pend.err='';S=n}
+catch(e){if(e.server&&!e.relogin){pend.ids={};pend.rid='';U.msg=e.message}else pend.err=e.message;throw e}finally{savePend();flight=null}})()}
+const soft=()=>{if(!U.sh||U.sh.type==='open')draw()};
+function later(){clearTimeout(timer);timer=setTimeout(async()=>{if(U.busy||flight)return later();try{await flush()}catch(e){if(e.relogin)return relogin()}soft();if(Object.keys(pend.ids).length&&!pend.err)later()},1200)}
 /* 送出:失敗時保留表單,重按會用同一個編號,不會重複寫入 */
 async function run(b,sheet){
 if(U.busy)return;U.busy=true;U.msg='';if(U.sh)U.sh.err='';draw();
-try{S=await api(b);U.last=null;U.day=U.day&&U.day.d!==today()?await api({a:'day',d:U.day.d}).catch(()=>U.day):null;if(sheet){if(sheet.type==='newtask')U.tab='task';U.sh=null}}
-catch(e){if(e.relogin)return relogin();if(sheet)sheet.err=e.message;else{if(U.sh)U.sh.err=e.message;else U.msg=e.message;U.last=b}}
+try{if(flight)await flight.catch(()=>{});await flush();S=await api(b);U.last=null;U.day=U.day&&U.day.d!==today()?await api({a:'day',d:U.day.d}).catch(()=>U.day):null;if(sheet){if(sheet.type==='newtask')U.tab='task';U.sh=null}}
+catch(e){if(e.relogin){U.busy=false;return relogin()}if(sheet)sheet.err=e.message;else{if(U.sh)U.sh.err=e.message;else U.msg=e.message;U.last=b}}
 finally{U.busy=false}draw()}
 /* 不開表單的動作:同樣的動作失敗後重按,沿用編號 */
 const quick=b=>{const k=JSON.stringify(b),l=U.last;let id=rid();if(l){const{rid:o,...rest}=l;if(JSON.stringify(rest)===k)id=o}return run({...b,rid:id})};
 const sheet=(type,d={})=>{U.sh={type,rid:rid(),d:{own:'物業經理',due:plus(3),...d}};draw()};
+const item=i=>S.items.find(x=>x.id===i),place=n=>S.opts.地點.includes(n)?n:S.opts.地點[0];
+async function openDay(d){if(d===today()){U.day=null;return draw()}if(U.busy)return;U.busy=true;draw();try{U.day=await api({a:'day',d});U.msg=''}catch(x){U.msg=x.message}U.busy=false;draw()}
 const A={
-tab(i){U.tab=i;U.msg='';draw()},goppl(){A.tab('people')},filter(i){U.f=i;draw()},jump(i){U.tab='task';U.f=i;draw()},close(){U.sh=null;draw()},refresh(){run({a:'state'})},
-start(){quick({a:'start'})},pok(i){const[k,s]=i.split('-');quick({a:'patrol',round:k,spot:s})},pundo(i){const[k,s]=i.split('-');quick({a:'patrol',round:k,spot:s,undo:true})},
-accept(i){quick({a:'accept',id:i})},pass(i){quick({a:'pass',id:i})},
-new(){sheet('log',{cat:CAT[0],spot:SPOT[0]})},night(){sheet('log',{cat:CAT[0],spot:SPOT[0],night:true,mk:true,own:'保全',due:plus(1)})},pbad(i){const[k,s]=i.split('-');sheet('log',{cat:CAT[0],spot:s,round:k,mk:true})},
+tab(i){U.tab=i;U.msg='';draw()},goppl(){U.sub='people';A.tab('set')},sub(i){U.sub=i;draw()},filter(i){U.f=i;draw()},jump(i){U.tab='task';U.f=i;draw()},close(){U.sh=null;draw()},refresh(){U.node=undefined;run({a:'state'})},today(i){U.tab='log';openDay(i)},
+start(){quick({a:'start'})},node(i){const o=app.querySelector(`[data-a=node][data-id="${i}"]`).getAttribute('aria-expanded')==='true';U.node=o?'':i;draw()},
+ok(i){const x=item(i);if(x.how==='須拍照')return sheet('checkp',{id:i,label:x.name,note:x.note});if(pend.d!==today())pend={d:today(),ids:{},rid:'',sent:'',err:''};if(U.node===undefined)U.node=x.node;pend.ids[i]=1;pend.err='';if(!stat(T0(),x.node).left.length)U.node=undefined;savePend();draw();later()},
+ng(i){const x=item(i);sheet('log',{bad:true,check:i,label:NODE[x.node][0]+'：'+x.name,cat:S.opts.異常類別[0],spot:place(x.name)})},
+undo(i){if(pend.ids[i]&&!flight){delete pend.ids[i];savePend();return draw()}U.node=item(i).node;quick({a:'uncheck',id:i})},retry(){pend.err='';draw();later()},
+accept(i){quick({a:'accept',id:i})},pass(i){quick({a:'pass',id:i})},up(i){quick({a:'up',id:i})},
+bad(){sheet('log',{bad:true,mk:true,cat:S.opts.異常類別[0],spot:S.opts.地點[0]})},new(){sheet('log',{cat:S.opts.一般類別[0],spot:S.opts.地點[0]})},night(){sheet('log',{cat:S.opts.異常類別[0],spot:S.opts.地點[0],night:true,mk:true,own:'保全',due:plus(1)})},
 newtask(){sheet('newtask')},conv(i){const l=findLog(i);sheet('newtask',{log:i,title:l.spot+'：'+l.txt.slice(0,18),txt:l.txt})},
-hand(){sheet('end')},report(){sheet('report')},open(i){sheet('open',{id:i})},amend(i){sheet('amend',{id:i})},done(i){sheet('done',{id:i})},back(i){sheet('back',{id:i})},note(i){sheet('note',{id:i})},
+hand(){sheet('end')},report(){sheet('report')},sign(i){sheet('sign',{d:i})},open(i){sheet('open',{id:i})},amend(i){sheet('amend',{id:i})},done(i){sheet('done',{id:i})},back(i){sheet('back',{id:i})},note(i){sheet('note',{id:i})},
 rule(i){U.rule=U.rule===i?'':i;draw()},newrule(){const l=(S.rules||[])[0];sheet('rule',{cat:l?l.cat:''})},editrule(i){const r=S.rules.find(r=>r.id===i);sheet('rule',{id:i,cat:r.cat,title:r.title,txt:r.txt})},
+newitem(k){sheet('item',{node:k,how:HOWS[0],freq:'每天'})},edititem(i){const x=S.allItems.find(x=>x.id===i);sheet('item',{id:i,node:x.node,name:x.name,note:x.note,how:x.how,freq:x.freq,stop:!!x.stop})},
+newopt(k){sheet('opt',{type:k})},editopt(i){const o=S.allOpts.find(o=>o.id===i);sheet('opt',{id:i,type:o.type,name:o.name,stop:o.stop})},
 person(i){const p=S.people.find(p=>p.id===i);sheet('member',{id:i,name:p.name,title:p.title,role:p.role==='待核准'?'保全':p.role})},
 async pic(i){try{pics[i]=(await api({a:'photo',id:i})).d;if(!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(pics[i]))delete pics[i]}catch(e){if(U.sh)U.sh.err=e.message;else U.msg=e.message}draw()},
 send(){const s=U.sh;if(s.type==='report'){const b=app.querySelector('[data-a=send]');navigator.clipboard.writeText(document.getElementById('rep').textContent).then(()=>b.textContent='已複製',()=>b.textContent='無法複製，請長按文字選取');return}
-if(s.photoBusy){s.err='照片處理中，請稍候再按。';return draw()}run({...s.d,a:s.type,rid:s.rid},s)},
-login(){liff.login()},logout(){store.set('guard-session',null);location.reload()}};
+if(s.photoBusy){s.err='照片處理中，請稍候再按。';return draw()}if(s.d.check||s.type==='checkp')U.node=undefined;run({...s.d,a:s.type,rid:s.rid},s)},
+login(){liff.login()},logout(){store.set('guard-session',null);location.reload()},logout2(){location.reload()}};
 app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!b.disabled)A[b.dataset.a](b.dataset.id)});
 app.addEventListener('input',e=>{const f=e.target.dataset.f;if(!f||!U.sh)return;U.sh.d[f]=e.target.type==='checkbox'?e.target.checked:e.target.value;if('re'in e.target.dataset)draw()});
-app.addEventListener('change',async e=>{
-if(e.target.id==='day'){const d=e.target.value;if(!d)return;if(d===today()){U.day=null;return draw()}if(U.busy)return;U.busy=true;try{U.day=await api({a:'day',d});U.msg=''}catch(x){U.msg=x.message}U.busy=false;return draw()}
+app.addEventListener('change',e=>{
+if(e.target.id==='day'){if(e.target.value)openDay(e.target.value);return}
 if(!('photo'in e.target.dataset)||!e.target.files[0])return;const s=U.sh,u=URL.createObjectURL(e.target.files[0]),i=new Image();s.photoBusy=true;
 i.onload=()=>{const k=Math.min(1,1280/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.round(i.width*k);c.height=Math.round(i.height*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);s.d.p=c.toDataURL('image/jpeg',.72);s.err='';s.photoBusy=false;URL.revokeObjectURL(u);draw()};
 i.onerror=()=>{s.err='這張照片無法讀取，請換一張。';s.photoBusy=false;draw()};i.src=u});
 /* 每分鐘更新,填寫表單時不打擾 */
-const quiet=async()=>{if(!S||U.sh||U.busy||document.hidden||app.contains(document.activeElement)&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;try{const n=await api({a:'state'});if(!U.sh&&!U.busy){S=n;draw()}}catch(e){if(e.relogin)relogin()}};
+const idle=()=>S&&!U.sh&&!U.busy&&!flight&&!Object.keys(pend.ids).length;
+const quiet=async()=>{if(S&&Object.keys(pend.ids).length&&!flight)return later();if(!idle()||document.hidden||/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName))return;try{const n=await api({a:'state'});if(idle()){S=n;draw()}}catch(e){if(e.relogin)relogin()}};
 setInterval(quiet,60000);document.addEventListener('visibilitychange',quiet);
 /* ---------- LINE 登入 ---------- */
 function relogin(){sess=null;S=null;store.set('guard-session',null);
 if(liff.isInClient())return plain('請重新登入','請關閉這個畫面，再從 LINE 重新打開。');
 if(liff.isLoggedIn())liff.logout();plain('社區值勤日誌','請用 LINE 登入。',btn('login','用 LINE 登入','go'))}
 async function boot(){
-if(LIFF_ID.startsWith('請')||API_URL.startsWith('請'))return plain('尚未設定','請先填入 LIFF ID 和 Apps Script 網址。');
 let ready=true;try{await liff.init({liffId:LIFF_ID})}catch(e){ready=false;console.error(e)}
 if(!sess){
 if(!ready)return plain('無法連接 LINE','請確認網路，並從正確的網址打開。',btn('logout','再試一次','go'));
 if(!liff.isLoggedIn())return plain('社區值勤日誌','請用 LINE 登入。',btn('login','用 LINE 登入','go'));
 const d=liff.getDecodedIDToken();if(!d||d.exp*1000<Date.now()+30000)return relogin();
 try{sess=(await api({a:'login',idToken:liff.getIDToken()})).s;store.set('guard-session',sess)}catch(e){if(e.relogin)return relogin();return plain('登入失敗',e.message,btn('logout','再試一次','go'))}}
-try{S=await api({a:'state'});draw()}catch(e){if(e.relogin)return relogin();plain('無法載入','請檢查網路後再試一次。',btn('logout2','再試一次','go'))}}
-A.logout2=()=>location.reload();
+try{S=await api({a:'state'});draw();if(Object.keys(pend.ids).length)later()}catch(e){if(e.relogin)return relogin();plain('無法載入',e.server?e.message:'請檢查網路後再試一次。',btn('logout2','再試一次','go'))}}
 boot();
 }
 </script></body></html>
